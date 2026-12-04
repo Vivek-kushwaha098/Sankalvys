@@ -24,7 +24,8 @@ interface AppContextType {
   // Auth
   user: User | null;
   isAuthenticated: boolean;
-  login: (name: string, email: string, phone?: string, age?: number, occupation?: Occupation, dob?: string, gender?: Gender) => void;
+  login: (phone: string) => boolean;
+  register: (name: string, email: string, phone?: string, age?: number, occupation?: Occupation, dob?: string, gender?: Gender) => void;
   logout: () => void;
 
   // Settings
@@ -89,7 +90,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Initialize from localStorage
   useEffect(() => {
     const u = store.getUser();
-    const auth = store.isAuthenticated();
+    const auth = store.isAuthenticated() && Boolean(u?.phone);
+    if (!auth && store.isAuthenticated()) store.setAuthenticated(false);
     setUser(u);
     setIsAuth(auth);
     setSettings(store.getSettings());
@@ -105,13 +107,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.setAttribute('data-theme', settings.darkMode ? 'dark' : 'light');
   }, [settings.darkMode, mounted]);
 
-  const login = useCallback((name: string, email: string, phone?: string, age?: number, occupation?: Occupation, dob?: string, gender?: Gender) => {
-    let u = store.getUser();
-    if (!u || u.email !== email) {
-      u = store.createUser(name, email, phone || '', age || 0, occupation || 'Other', dob || '', gender || 'Prefer not to say');
-      // Seed demo data for new users
-      store.seedDemoData();
-    }
+  const login = useCallback((phone: string) => {
+    const u = store.getUser();
+    if (!u || u.phone.replace(/\D/g, '') !== phone.replace(/\D/g, '')) return false;
+    store.setAuthenticated(true);
+    setUser(u);
+    setIsAuth(true);
+    refresh();
+    return true;
+  }, [refresh]);
+
+  const register = useCallback((name: string, email: string, phone?: string, age?: number, occupation?: Occupation, dob?: string, gender?: Gender) => {
+    const u = store.createUser(name, email, phone || '', age || 0, occupation || 'Other', dob || '', gender || 'Prefer not to say');
     store.setAuthenticated(true);
     setUser(u);
     setIsAuth(true);
@@ -177,6 +184,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     user,
     isAuthenticated: isAuth,
     login,
+    register,
     logout,
     settings,
     updateSettings: handleUpdateSettings,

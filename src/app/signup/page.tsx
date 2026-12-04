@@ -21,6 +21,12 @@ import Link from 'next/link';
 import { auth } from '@/lib/firebaseConfig';
 import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
 
+declare global {
+  interface Window {
+    recaptchaVerifier?: RecaptchaVerifier;
+  }
+}
+
 const occupations: { value: Occupation; label: string; icon: string }[] = [
   { value: 'Student', label: 'Student', icon: '🎓' },
   { value: 'Employee', label: 'Employee', icon: '💼' },
@@ -30,7 +36,7 @@ const occupations: { value: Occupation; label: string; icon: string }[] = [
   { value: 'Other', label: 'Other', icon: '✨' },
 ];
 
-type Step = 'info' | 'occupation' | 'loading' | 'success';
+type Step = 'info' | 'occupation' | 'success';
 type OtpStatus = 'idle' | 'sent' | 'verified';
 
 export default function SignupPage() {
@@ -40,7 +46,6 @@ export default function SignupPage() {
   // Form State
   const [name, setName] = useState('');
   const [identifier, setIdentifier] = useState('');
-  const [detectedMethod, setDetectedMethod] = useState<'email' | 'phone' | null>(null);
   const [dob, setDob] = useState('');
   const [gender, setGender] = useState<Gender | ''>('');
   const [occupation, setOccupation] = useState<Occupation | ''>('');
@@ -48,16 +53,14 @@ export default function SignupPage() {
   
   // OTP State
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [generatedOtp, setGeneratedOtp] = useState('');
   const [otpTimer, setOtpTimer] = useState(30);
-  const [canResend, setCanResend] = useState(false);
+  const canResend = otpTimer <= 0;
   const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
 
-  const { login } = useApp();
+  const { register } = useApp();
   const router = useRouter();
 
-  const validateEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
   const validatePhone = (p: string) => /^[+]?[\d\s\-()]{7,15}$/.test(p);
 
   const calculateAge = (dobString: string) => {
@@ -74,11 +77,7 @@ export default function SignupPage() {
 
   // OTP Timer
   useEffect(() => {
-    if (otpStatus !== 'sent') return;
-    if (otpTimer <= 0) {
-      setCanResend(true);
-      return;
-    }
+    if (otpStatus !== 'sent' || otpTimer <= 0) return;
     const timer = setInterval(() => {
       setOtpTimer(t => t - 1);
     }, 1000);
@@ -91,58 +90,36 @@ export default function SignupPage() {
     if (!name.trim()) newErrors.name = 'Please enter your full name';
     
     const val = identifier.trim();
-    let method: 'email' | 'phone' = 'phone';
-
     if (!val) {
-      newErrors.identifier = 'Please enter your email or phone number';
-    } else {
-      if (val.includes('@') || /[a-zA-Z]/.test(val)) {
-        method = 'email';
-      }
-      
-      if (method === 'email' && !validateEmail(val)) {
-        newErrors.identifier = 'Please enter a valid email address';
-      } else if (method === 'phone' && !validatePhone(val)) {
-        newErrors.identifier = 'Please enter a valid phone number (e.g., +1234567890)';
-      } else {
-        setDetectedMethod(method);
-      }
+      newErrors.identifier = 'Please enter your phone number';
+    } else if (val.includes('@') || /[a-zA-Z]/.test(val)) {
+      newErrors.identifier = 'Email verification is not configured. Please use a phone number.';
+    } else if (!validatePhone(val)) {
+      newErrors.identifier = 'Please enter a valid phone number (e.g., +1234567890)';
     }
 
     setErrors(newErrors);
     if (Object.keys(newErrors).length > 0) return;
 
-    if (method === 'phone') {
-      if (!auth) {
-        setErrors({ identifier: 'Firebase is not configured. Please add your API key to .env.local' });
-        return;
-      }
+    if (!auth) {
+      setErrors({ identifier: 'Firebase is not configured. Please add its settings to .env.local.' });
+      return;
+    }
 
-      try {
-        if (!(window as any).recaptchaVerifier) {
-          (window as any).recaptchaVerifier = new RecaptchaVerifier(auth, 'recaptcha-container', {
-            size: 'invisible',
-          });
-        }
-        const confirmation = await signInWithPhoneNumber(auth, val, (window as any).recaptchaVerifier);
-        setConfirmationResult(confirmation);
-        
-        setOtpTimer(30);
-        setCanResend(false);
-        setOtp(['', '', '', '', '', '']);
-        setOtpStatus('sent');
-      } catch (error: any) {
-        setErrors({ identifier: error.message || 'Failed to send OTP. Ensure the number includes the country code.' });
+    try {
+      if (!window.recaptchaVerifier) {
+        window.recaptchaVerifier = new RecaptchaVerifier(auth, 'recaptcha-container', {
+          size: 'invisible',
+        });
       }
-    } else {
-      // Mock email verification
-      const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
-      setGeneratedOtp(newOtp);
+      const confirmation = await signInWithPhoneNumber(auth, val, window.recaptchaVerifier);
+      setConfirmationResult(confirmation);
+
       setOtpTimer(30);
-      setCanResend(false);
       setOtp(['', '', '', '', '', '']);
       setOtpStatus('sent');
-      console.log(`[Sankalvys] Mock Email OTP is: ${newOtp}`);
+    } catch (error: unknown) {
+      setErrors({ identifier: error instanceof Error ? error.message : 'Failed to send the verification code.' });
     }
   };
 
@@ -188,36 +165,25 @@ export default function SignupPage() {
       return;
     }
 
-    if (detectedMethod === 'phone' && confirmationResult) {
-      try {
-        await confirmationResult.confirm(enteredOtp);
-        setErrors(prev => {
-          const next = { ...prev };
-          delete next.otp;
-          return next;
-        });
-        setOtpStatus('verified');
-      } catch (error: any) {
-        setErrors(prev => ({ ...prev, otp: 'Invalid verification code. Please try again.' }));
-        setOtp(['', '', '', '', '', '']);
-        otpRefs.current[0]?.focus();
-      }
-    } else {
-      // Mock email verification
-      if (enteredOtp !== generatedOtp) {
-        setErrors(prev => ({ ...prev, otp: 'Invalid verification code. Please try again.' }));
-        setOtp(['', '', '', '', '', '']);
-        otpRefs.current[0]?.focus();
-        return;
-      }
+    if (!confirmationResult) {
+      setErrors(prev => ({ ...prev, otp: 'Your verification session has expired. Request a new code.' }));
+      return;
+    }
+
+    try {
+      await confirmationResult.confirm(enteredOtp);
       setErrors(prev => {
         const next = { ...prev };
         delete next.otp;
         return next;
       });
       setOtpStatus('verified');
+    } catch {
+      setErrors(prev => ({ ...prev, otp: 'Invalid verification code. Please try again.' }));
+      setOtp(['', '', '', '', '', '']);
+      otpRefs.current[0]?.focus();
     }
-  }, [otp, generatedOtp, detectedMethod, confirmationResult]);
+  }, [otp, confirmationResult]);
 
   // Auto-verify when all 6 digits are entered
   useEffect(() => {
@@ -226,15 +192,25 @@ export default function SignupPage() {
     }
   }, [otp, otpStatus, handleVerifyOtp]);
 
-  const handleResendOtp = () => {
-    const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    setGeneratedOtp(newOtp);
-    setOtpTimer(30);
-    setCanResend(false);
-    setOtp(['', '', '', '', '', '']);
-    setErrors({});
-    otpRefs.current[0]?.focus();
-    console.log(`[Sankalvys] New OTP is: ${newOtp}`);
+  const handleResendOtp = async () => {
+    if (!auth) {
+      setErrors({ identifier: 'Firebase is not configured. Please add its settings to .env.local.' });
+      return;
+    }
+
+    try {
+      window.recaptchaVerifier?.clear();
+      const verifier = new RecaptchaVerifier(auth, 'recaptcha-container', { size: 'invisible' });
+      window.recaptchaVerifier = verifier;
+      const confirmation = await signInWithPhoneNumber(auth, identifier.trim(), verifier);
+      setConfirmationResult(confirmation);
+      setOtpTimer(30);
+      setOtp(['', '', '', '', '', '']);
+      setErrors({});
+      otpRefs.current[0]?.focus();
+    } catch (error: unknown) {
+      setErrors({ identifier: error instanceof Error ? error.message : 'Failed to resend the verification code.' });
+    }
   };
 
   const handleInfoContinue = () => {
@@ -260,22 +236,17 @@ export default function SignupPage() {
       return;
     }
     
-    setStep('loading');
-    setTimeout(() => {
-      login(
-        name.trim(), 
-        detectedMethod === 'email' ? identifier.trim() : '', 
-        detectedMethod === 'phone' ? identifier.trim() : '', 
-        calculateAge(dob), 
-        occupation as Occupation,
-        dob,
-        gender as Gender
-      );
-      setStep('success');
-      setTimeout(() => {
-        router.push('/home');
-      }, 1200);
-    }, 1500);
+    register(
+      name.trim(),
+      '',
+      identifier.trim(),
+      calculateAge(dob),
+      occupation as Occupation,
+      dob,
+      gender as Gender
+    );
+    setStep('success');
+    setTimeout(() => router.push('/home'), 1200);
   };
 
   const clearError = (field: string) => {
@@ -286,9 +257,7 @@ export default function SignupPage() {
     });
   };
 
-  const maskedIdentifier = detectedMethod === 'email'
-    ? identifier.replace(/(.{2}).+(@.+)/, '$1***$2')
-    : identifier.replace(/(.{3}).+(.{2})$/, '$1****$2');
+  const maskedIdentifier = identifier.replace(/(.{3}).+(.{2})$/, '$1****$2');
 
   const getProgressWidth = () => {
     if (step === 'info') return otpStatus === 'verified' ? '50%' : '25%';
@@ -338,13 +307,11 @@ export default function SignupPage() {
           <h1 className="text-[28px] font-bold text-text-primary tracking-tight">
             {step === 'info' && 'Create Your Sanctuary'}
             {step === 'occupation' && 'Almost There!'}
-            {step === 'loading' && 'Setting Up...'}
             {step === 'success' && 'Welcome Aboard!'}
           </h1>
           <p className="text-[15px] text-text-tertiary mt-2">
             {step === 'info' && 'Tell us about yourself to personalize your experience'}
             {step === 'occupation' && 'What best describes your daily life?'}
-            {step === 'loading' && 'Crafting your personalized sanctuary...'}
             {step === 'success' && `${name}, your journey begins now`}
           </p>
         </div>
@@ -372,16 +339,16 @@ export default function SignupPage() {
                   {errors.name && <p className="text-[12px] text-error mt-1">{errors.name}</p>}
                 </div>
 
-                {/* Unified Identifier */}
+                {/* Phone Number */}
                 <div>
                   <label className="flex items-center gap-2 text-[13px] font-medium text-text-secondary mb-1.5">
                     <Shield size={14} />
-                    Email or Phone Number
+                    Phone Number
                   </label>
                   <div className="relative">
                     <input
                       type="text"
-                      placeholder="you@example.com or +1234567890"
+                      placeholder="+1234567890"
                       value={identifier}
                       onChange={(e) => { setIdentifier(e.target.value); clearError('identifier'); setOtpStatus('idle'); }}
                       disabled={otpStatus === 'verified'}
@@ -414,16 +381,6 @@ export default function SignupPage() {
                 {/* OTP Verification Grid */}
                 {otpStatus === 'sent' && (
                   <div className="pt-4 pb-2 animate-fade-in-up border-t border-border-subtle mt-4">
-                    {detectedMethod === 'email' && (
-                      <div className="bg-sage-muted border border-sage rounded-xl p-3 mb-4 flex items-center gap-2 justify-between">
-                        <div className="flex items-center gap-2">
-                          <Shield size={14} className="text-sage" />
-                          <span className="text-[12px] font-medium text-sage">Demo Mode Code:</span>
-                        </div>
-                        <span className="font-mono font-bold tracking-wider text-sage text-[13px]">{generatedOtp}</span>
-                      </div>
-                    )}
-
                     <label className="flex items-center gap-2 text-[13px] font-medium text-text-secondary mb-3 text-center justify-center">
                       Enter the 6-digit code sent to you
                     </label>
@@ -600,29 +557,6 @@ export default function SignupPage() {
                 Create Account
                 <Sparkles size={16} />
               </button>
-            </div>
-          </div>
-        )}
-
-        {/* Loading */}
-        {step === 'loading' && (
-          <div className="flex flex-col items-center py-12 animate-fade-in">
-            <div className="relative mb-6">
-              <div className="w-16 h-16 rounded-full border-3 border-sage-muted flex items-center justify-center">
-                <Loader2 size={32} className="text-sage animate-spin" />
-              </div>
-            </div>
-            <p className="text-[15px] text-text-secondary">Preparing your sanctuary...</p>
-            <div className="flex gap-1 mt-4">
-              {['Habits', 'Routines', 'Analytics'].map((item, i) => (
-                <span
-                  key={item}
-                  className="text-[12px] text-text-muted px-3 py-1 bg-bg-surface rounded-full border border-border-subtle animate-fade-in"
-                  style={{ animationDelay: `${i * 300}ms` }}
-                >
-                  {item}
-                </span>
-              ))}
             </div>
           </div>
         )}
